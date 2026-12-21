@@ -1,0 +1,5 @@
+num_sym 3
+cfo_bypass 0
+eps_hat -2.2083798007748523e-05
+bit_errors 13
+total_bits 768

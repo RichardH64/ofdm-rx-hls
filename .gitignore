@@ -68,8 +68,14 @@ Testing/
 .cache/
 
 # vitis
+**/proj_*/
 */solution*/
 *.log 
 .Xil/ 
 vitis_hls.log
+.apc/
+
+# python
 __pycache__/
+*.pyc
+.venv/
