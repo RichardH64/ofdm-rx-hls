@@ -16,7 +16,7 @@ typedef ap_fixed<18, 1> gain_t;
 typedef ap_fixed<DATA_W + 8, DATA_I + 2, AP_TRN, AP_WRAP> cordic_w_t;
 // Preamble accumulator, same width as acc_t, without saturation logic in the
 // loop-carried add.
-typedef ap_fixed<DATA_W + 16, DATA_I + 8, AP_TRN, AP_WRAP> acc_w_t;
+typedef ap_fixed<DATA_W + 18, DATA_I + 10, AP_TRN, AP_WRAP> acc_w_t;
 // Product sum of one correlation step (two 16x16 products).
 typedef ap_fixed<2 * DATA_W + 1, 2 * DATA_I + 1> term_t;
 
