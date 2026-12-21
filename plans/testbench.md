@@ -76,8 +76,8 @@ Target device: Zynq-7020 (`xc7z020clg400-1`), 100 MHz clock.
 |---|---|---|
 | Clock | 10 ns met | Vitis HLS timing estimate |
 | II of `unpack`, `derotate`, `load`, `store`, `training`, `data`, M4, `pack` loops | 1 | Synthesis report, per loop |
-| II of M2 `butterflies` | 1 with partitioned arrays; 2 expected without | Synthesis report, before/after |
-| Frame throughput | Limited by M2: about 336 cycles per symbol at II = 1, 528 at II = 2 | Co-simulation latency / interval |
+| II of M2 `butterflies` | 1 (measured 1: HLS partitions `re` / `im` into registers automatically); a RAM-bound variant is compared in milestone 11 | Synthesis report, before/after |
+| Frame throughput | Limited by M2: measured 349 cycles per symbol (M2 latency 711 to 6,036 cycles for num_sym 1 to 16) | Synthesis report; co-simulation latency / interval |
 | Resources | Fits the Zynq-7020 (53,200 LUT, 220 DSP, 140 BRAM) with margin | Synthesis report |
 
 ## 5. Evaluation

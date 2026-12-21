@@ -6,6 +6,7 @@
 | v2 | 2026-12-21 | Added exact C++ signatures and type-name requirements; absolute vector path in run_hls.tcl; verbatim tool reporting; Run 1 report path; no files outside hls/ | 
 | v3 | 2026-12-21 | Vitis HLS 2026.1; fallback to vitis-run if vitis_hls is missing; report exact build command |
 | v4 | 2026-12-21 | Run 2 (M2 FFT); vitis-run with HLS_MODULE / HLS_STEPS is the standard build form; wrapping internal types allowed with a worst-case bound; baseline FFT synthesis before any optimization |
+| v5 | 2026-12-21 | Run 3 (M3 equalizer); LOOP_TRIPCOUNT on num_sym-dependent loops; report divider cost |
 
 ## 1. Role and goal
 
@@ -27,15 +28,19 @@ You are implementing a streaming, impairment-aware OFDM baseband receiver IP in 
 
 ## 3. Scope of this run
 
-**Completed:** Run 1 (Milestone 4): M1 CFO, `hls/common/ofdm_types.h`, `hls/common/tb_utils.h`, `hls/run_hls.tcl`. Reuse these; extend them only if Run 2 needs it, and list any change in the report.
+**Completed:**
+- Run 1 (Milestone 4): M1 CFO, `hls/common/ofdm_types.h`, `hls/common/tb_utils.h`, `hls/run_hls.tcl`.
+- Run 2 (Milestone 5): M2 CP removal + FFT (`hls/m2_fft/`).
 
-**Current run - Run 2 (Milestone 5):** M2 CP removal + 64-point radix-2 FFT (`hls/m2_fft/`): `m2_fft.h`, `m2_fft.cpp`, `tb_m2_fft.cpp`, `REPORT.md`.
+Reuse the shared files; extend them only if Run 3 needs it, and list any change in the report.
 
-- This run is the **baseline**: implement the FFT as specified (no `ARRAY_PARTITION` or other restructuring of `re` / `im`) and report the II the butterfly loop actually reaches and what limits it. Optimizing it is a separate later run (Milestone 11), so the before/after comparison is recorded.
+**Current run - Run 3 (Milestone 6):** M3 channel estimate + zero-forcing equalizer (`hls/m3_eq/`): `m3_eq.h`, `m3_eq.cpp`, `tb_m3_eq.cpp`, `REPORT.md`.
 
-**Other planned runs (do not build in Run 2):**
+- Input to the testbench is the Python `m2_out`; reference is `m3_out` (and `m3_coef` for W_k if useful for debugging).
+- The divider for W_k runs 64 times per frame. Report its cost separately (latency of the `training` loop, and the LUT / DSP it uses), since its area matters more than its latency.
 
-- **Run 3 (Milestone 6):** M3 channel estimate + zero-forcing equalizer (`hls/m3_eq/`)
+**Other planned runs (do not build in Run 3):**
+
 - **Run 4 (Milestones 7 & 8):** M4 16-QAM demapper + bit packer (`hls/m4_demap/`) and top-level `DATAFLOW` wrapper with AXI4-Stream / AXI4-Lite (`hls/top/ofdm_rx.cpp`) plus full-chain testbench
 
 **Do not touch:**
@@ -82,6 +87,7 @@ void ofdm_rx(hls::stream<axis_t>& s_axis, hls::stream<axis_t>& m_axis,
 - Vitis HLS 2026.1 on the NYU server, `-flow_target vivado`
 - Part `xc7z020clg400-1` (Zynq-7020), clock `10 ns` (`100 MHz`)
 - Every loop labeled, so it shows by name in the synthesis report
+- Every loop whose trip count depends on `num_sym` gets `#pragma HLS LOOP_TRIPCOUNT` (num_sym 1 to 16), so the report gives a latency range instead of `?`
 - Streaming loops target `PIPELINE II=1` (targets per loop in `plans/testbench.md` Section 4). If a loop can't reach `II=1`, don't hide it: report the achieved II and what limits it.
 - No dynamic memory, recursion, `std::complex`, or floating point in synthesized code (floating point is fine in testbenches)
 - **FFT:** Not allowed to use the AMD FFT LogiCORE (`hls_fft.h`); implement the plain C++ radix-2 FFT as specified in `plans/modules.md`.
@@ -121,7 +127,7 @@ The NYU server uses tcsh. Vitis needs `module load /home/shared/modules/xilinx` 
 
 Run every command yourself. Report only numbers copied from actual tool output, and paste the final `TEST PASSED` / `TEST FAILED` line verbatim. If a step can't run, say so. State the exact build command you ran.
 
-When done, write `hls/<module>/REPORT.md` (for Run 2, `hls/m2_fft/REPORT.md`) with:
+When done, write `hls/<module>/REPORT.md` (for Run 3, `hls/m3_eq/REPORT.md`) with:
 
 1. Files created or changed
 2. C sim result: the PASS/FAIL line for each case, and the error numbers
