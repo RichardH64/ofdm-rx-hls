@@ -1,0 +1,272 @@
+# Module Definitions
+
+This document defines every module of the receiver IP: what it does, what
+crosses each interface (types and bit widths), and how data is sequenced.
+Source: `hls/`. Reference model: `python/ofdm_model.py`.
+
+## 1. System overview
+
+```
+           AXI4-Stream                                                      AXI4-Stream
+PS/DMA ──► s_axis ─► unpack ─► M1 CFO ─► M2 FFT ─► M3 EQ ─► M4 demap ─► pack ─► m_axis ──► PS/DMA
+                     32b       cplx_t    cplx_t    cplx_t    cplx_t     word_t   32b
+                               time      time      freq      freq       bits
+           AXI4-Lite: num_sym, cfo_bypass (write), eps_hat (read), ap_ctrl
+```
+
+All six functions sit in one `#pragma HLS DATAFLOW` region in
+`hls/top/ofdm_rx.cpp` and run concurrently, connected by `hls::stream` FIFOs
+(task-level pipelining). While M2 transforms one symbol, M1 is already
+derotating the next and M3 is equalizing the previous one.
+
+### Frame format
+
+| Part | Samples | Purpose |
+|---|---|---|
+| Preamble | 80 (16 CP + 2 x 32 identical halves) | CFO estimate in M1, then dropped |
+| Training symbol | 80 (16 CP + 64) | Known BPSK on all 64 subcarriers, channel estimate in M3 |
+| Data symbols | num_sym x 80 | 16-QAM on all 64 subcarriers |
+
+Default `num_sym` = 3 (see `plans/testbench.md` and `python/frame_len_sweep.py`
+for why frames are kept short). Supported range: 1 to 16.
+
+**Frame timing is known.** The PS finds the frame and streams it starting at
+the preamble's first sample. The IP does not search for the frame.
+
+### Fixed-point types (`hls/common/ofdm_types.h`)
+
+All types round (`AP_RND`) and saturate (`AP_SAT`) unless noted.
+`DATA_W` (default 16) and `DATA_I` (default 4) set the datapath width; the
+bit-width sweep rebuilds the design with different `-DDATA_W`.
+
+| Type | Width (default) | Range / role |
+|---|---|---|
+| `data_t` | `ap_fixed<DATA_W, DATA_I>` = 16 bits, 12 fraction | Samples and subcarrier values, [-8, 8) |
+| `cplx_t` | 2 x `data_t` = 32 bits | Complex sample `{re, im}` on every internal stream |
+| `fft_t` | `ap_fixed<DATA_W+4, DATA_I+2>` = 20 bits | FFT internal values, headroom for stage growth |
+| `twiddle_t` | `ap_fixed<18, 2>` | FFT twiddle ROM |
+| `acc_t` | `ap_fixed<DATA_W+16, DATA_I+8>` = 32 bits | Schmidl-Cox accumulator P (sum of 32 products) |
+| `cordic_t` | `ap_fixed<DATA_W+8, DATA_I+2>` = 24 bits | CORDIC rotation working values |
+| `phase_t` | `ap_fixed<28, 1>`, **AP_WRAP** | Phase in turns (1 turn = 2 pi); wraps like modulo 2 pi |
+| `eps_t` | `ap_fixed<24, 2>` | Estimated CFO in subcarrier spacings, abs < 1 |
+| `mag2_t` | `ap_fixed<2*DATA_W, 2*DATA_I>` | abs(H)^2 in the equalizer |
+| `coef_t` | `ap_fixed<DATA_W+8, 10>` | Equalizer coefficient W, up to +-512 for faded subcarriers |
+| `word_t` | `ap_uint<32>` | Packed demapper output |
+
+## 2. PS to IP interfaces
+
+### s_axis (input), AXI4-Stream, 32 bits
+
+One beat per complex sample: I in bits [15:0], Q in bits [31:16], each
+`ap_fixed<16,4>` (12 fraction bits). `(2 + num_sym) x 80` beats per frame,
+TLAST on the last (not checked by the IP).
+
+### m_axis (output), AXI4-Stream, 32 bits
+
+`num_sym x 8` beats per frame. Beat `w` of a symbol holds subcarriers
+`8w .. 8w+7`; subcarrier `k` is nibble `k % 8`:
+
+```
+nibble = (bI0 << 3) | (bI1 << 2) | (bQ0 << 1) | bQ1
+```
+
+`b0` = sign bit, `b1` = outer-level bit, per axis (see M4). TLAST on the
+frame's last beat. KEEP and STRB all ones.
+
+### AXI4-Lite registers (`s_axilite`)
+
+| Register | Dir | Type | Meaning |
+|---|---|---|---|
+| `num_sym` | W | int | Data symbols in this frame (1 to 16) |
+| `cfo_bypass` | W | bool | 1 = skip CFO correction (used for the on/off comparison) |
+| `eps_hat` | R | `eps_t` | Estimated CFO of the last frame, in subcarrier spacings |
+| control | R/W | ap_ctrl_hs | start / done / idle / interrupt |
+
+## 3. Modules
+
+### unpack (`hls/top/ofdm_rx.cpp`)
+
+**Function.** Converts 32-bit AXI4-Stream beats into `cplx_t` samples.
+
+| Port | Type | Count per frame |
+|---|---|---|
+| in `s_axis` | `ap_axiu<32,0,0,0>` | (2 + num_sym) x 80 |
+| out | `cplx_t` | (2 + num_sym) x 80 |
+
+**Timing.** One beat per clock (`PIPELINE II=1`). Converting the 16-bit
+input to `data_t` rounds and saturates when `DATA_W` < 16, which is how the
+sweep also narrows the input samples.
+
+---
+
+### M1: CFO estimate and correction (`hls/m1_cfo/`)
+
+**Function.** Estimates the carrier frequency offset from the preamble and
+removes it from the rest of the frame.
+
+```
+P       = sum_{m=0}^{31} conj(y[16+m]) * y[48+m]      preamble halves
+eps_hat = angle(P) / pi                               subcarrier spacings
+y'[n]   = y[80+n] * exp(-j 2 pi eps_hat n / 64)       training + data
+```
+
+| Port | Type | Count per frame |
+|---|---|---|
+| in | `cplx_t` | (2 + num_sym) x 80 |
+| out | `cplx_t` | (1 + num_sym) x 80 (preamble consumed) |
+| `num_sym` | int | |
+| `bypass` | bool | 1 = forward without derotation |
+| `eps_hat` (out) | `eps_t` | 1 |
+
+**Sequencing.** Three phases:
+1. `preamble` loop, 80 samples, `PIPELINE II=1`. Samples 16..47 go into a
+   32-entry buffer; samples 48..79 are multiplied by the conjugate of the
+   buffered sample 32 earlier and accumulated into `p_re`, `p_im` (`acc_t`).
+2. `cordic_angle(p_im, p_re)`: vectoring CORDIC, 16 shift-and-add steps
+   (`UNROLL`), returns angle(P) in turns. `eps_hat = 2 x angle`;
+   phase step per sample = `-angle / 32` turns (a shift by 5).
+3. `derotate` loop, (1 + num_sym) x 80 samples, `PIPELINE II=1`. A
+   `phase_t` accumulator (NCO) adds the step every sample; each sample is
+   rotated by `cordic_rotate` (16 unrolled steps, gain removed by a final
+   multiply by 1/1.6468).
+
+**Why CORDIC in turns.** Phase stored as a fraction of a turn in a wrapping
+type needs no modulo-2-pi logic. Both CORDICs use only shifts and adds.
+`cordic_rotate` first reduces the phase to [-0.5, 0.5) turns, then folds
+by half a turn into CORDIC's convergence range (about +-0.27 turns).
+
+**Efficiency.** Both loops target II = 1 (one sample per clock). The
+accumulation in phase 1 is a loop-carried add; fixed-point addition
+completes in one cycle, so it does not limit II. The fully unrolled CORDIC
+is a 16-stage add pipeline that adds latency, not II.
+
+**Backpressure.** M1 blocks on `in.read()` and `out.write()`; if M2 is busy
+(during its FFT), M1 stalls once the M1-to-M2 FIFO (depth 80) fills.
+
+---
+
+### M2: CP removal + 64-point FFT (`hls/m2_fft/`)
+
+**Function.** For each of the (1 + num_sym) symbols: drop the 16-sample
+cyclic prefix and compute
+
+```
+Y_k = (1/8) * sum_{n=0}^{63} y'[n] exp(-j 2 pi k n / 64),   k = 0..63
+```
+
+The 1/8 = 1/sqrt(64) matches the Python model's normalization.
+
+| Port | Type | Count per frame |
+|---|---|---|
+| in | `cplx_t` | (1 + num_sym) x 80 |
+| out | `cplx_t` | (1 + num_sym) x 64, natural order |
+
+**Sequencing per symbol.**
+1. `load` (80 samples, `PIPELINE II=1`): skip 16, store 64 at bit-reversed
+   addresses in `re[64]`, `im[64]` (`fft_t`).
+2. `fft64`: 6 `stages` x 32 `butterflies` (`PIPELINE II=1` target,
+   `DEPENDENCE inter false` on `re` and `im`, since butterflies in one stage
+   touch disjoint indices). Radix-2 decimation in time:
+   `t = W^k x[j]; x[j] = x[i] - t; x[i] = x[i] + t`, twiddles from a
+   32-entry ROM (`twiddle_t`, generated by `python/gen_hls_tables.py`).
+   Results of stages 0, 2 and 4 are halved: 1/8 total.
+3. `store` (64 values, `PIPELINE II=1`).
+
+**Efficiency and known limit.** Each butterfly reads and writes two entries
+of `re` and of `im`. A dual-port BRAM allows two accesses per cycle, so the
+butterfly loop is expected to reach II = 2, not 1, unless the arrays are
+partitioned. Expected throughput: about 80 + 6 x 32 x II + 64 cycles per
+80-sample symbol, which makes M2 the slowest stage of the pipeline.
+Measured II and the effect of `ARRAY_PARTITION` are reported in
+`README.md` after synthesis.
+
+**Alternative considered.** The AMD FFT LogiCORE (`hls_fft.h`) was the
+original plan. A plain C++ radix-2 FFT was chosen instead because it runs in
+any C simulation (including g++), its fixed-point scaling is explicit, and
+its interface is identical, so the core can still be swapped in.
+
+---
+
+### M3: Channel estimate + zero-forcing equalizer (`hls/m3_eq/`)
+
+**Function.**
+
+```
+Training symbol (X_k = +1 or -1, known):
+    H_k = Y_k * conj(X_k)          (= Y_k or -Y_k: a sign flip, no multiplier)
+    W_k = conj(H_k) / abs(H_k)^2   (64 divisions, once per frame)
+Each data symbol:
+    X_hat_k = Y_k * W_k            (one complex multiply per subcarrier)
+```
+
+| Port | Type | Count per frame |
+|---|---|---|
+| in | `cplx_t` | (1 + num_sym) x 64 (training first) |
+| out | `cplx_t` | num_sym x 64 |
+
+**Sequencing.** `training` loop (64, `PIPELINE II=1`) fills the coefficient
+arrays `w_re[64]`, `w_im[64]` (`coef_t`), then the `data` loop (num_sym x 64,
+`PIPELINE II=1`) equalizes. The training sign pattern is a 64-entry ROM
+(`TRAIN_NEG`, generated from the Python model).
+
+**Efficiency.** The divider is outside the per-symbol path: it runs 64 times
+per frame, so its area matters more than its latency. The data loop needs
+4 multiplies per subcarrier (DSP blocks). A zero `abs(H)^2` (no signal at
+all) is guarded to avoid a divide by zero.
+
+**Saturation.** On a deeply faded subcarrier, W is large; `coef_t` holds up
+to +-512 and `data_t` outputs saturate at +-8. Saturated values still slice
+to the correct outer constellation point in M4.
+
+---
+
+### M4: 16-QAM demapper + bit packer (`hls/m4_demap/`)
+
+**Function.** Hard decision per axis, then pack 8 subcarriers per word.
+
+```
+per axis v (real part -> bI, imaginary part -> bQ):
+    b0 = (v < 0)                       sign
+    b1 = (abs(v) > 2/sqrt(10))          outer level (Gray: 00 +1, 01 +3, 10 -1, 11 -3)
+nibble_k = (bI0 << 3) | (bI1 << 2) | (bQ0 << 1) | bQ1
+word     = nibbles k..k+7, nibble (k % 8) at bits [4(k%8)+3 : 4(k%8)]
+```
+
+| Port | Type | Count per frame |
+|---|---|---|
+| in | `cplx_t` | num_sym x 64 |
+| out | `word_t` (`ap_uint<32>`) | num_sym x 8 |
+
+**Sequencing.** One loop over num_sym x 64 values at II = 1; a word is
+written after every 8th value. Comparators only, no multipliers.
+
+---
+
+### pack (`hls/top/ofdm_rx.cpp`)
+
+**Function.** Wraps `word_t` values into AXI4-Stream beats, TLAST on the
+last of `num_sym x 8`. `PIPELINE II=1`.
+
+## 4. Inter-module FIFOs
+
+| FIFO | From to | Element | Depth | Why this depth |
+|---|---|---|---|---|
+| `s_in` | unpack to M1 | `cplx_t` | 2 | Both run at one sample per clock |
+| `s_cfo` | M1 to M2 | `cplx_t` | 80 | M1 can deliver the next full symbol while M2 runs its FFT |
+| `s_fft` | M2 to M3 | `cplx_t` | 64 | One symbol of slack |
+| `s_eq` | M3 to M4 | `cplx_t` | 64 | One symbol of slack |
+| `s_bits` | M4 to pack | `word_t` | 8 | One symbol of words |
+
+Every stage consumes in order and holds at most one symbol of state, so the
+chain cannot deadlock: each FIFO only ever waits on the stage after it.
+
+## 5. Design decisions and rejected alternatives
+
+| Decision | Alternatives | Why |
+|---|---|---|
+| Known frame timing (PS aligns the frame) | Full Schmidl-Cox search in M1 (sliding correlator, threshold tracking, replay buffer) | The search is the most complex part of a receiver and is not needed to show CFO correction. Moved to future work. |
+| Short frames (3 data symbols), no pilot tracking | 10 data symbols + 4 pilot subcarriers + a phase-tracking module (built and tested in an earlier model version) | The residual CFO drift is small over 3 symbols (`python/frame_len_sweep.py`); pilot tracking needs an extra module with a full-symbol buffer. |
+| Plain C++ radix-2 FFT | AMD FFT LogiCORE via `hls_fft.h` | Testable in any C simulation, explicit scaling, same interface. |
+| CORDIC for angle and rotation | `hls::atan2`, `hls::sincos` | Shift-and-add only, no multipliers or lookup tables; phase in turns wraps for free. |
+| Streaming dataflow with FIFOs | Shared-memory design where the PS writes a frame to DDR and modules exchange buffers | OFDM processing is sequential; streaming avoids DDR traffic and lets all stages overlap. |
+| W computed once per frame | Divide in every data symbol | Takes the divider out of the per-symbol path. |

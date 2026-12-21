@@ -1,0 +1,39 @@
+# Development Milestones
+
+Each milestone is the smallest piece that builds and is proven by a test.
+Integration order: golden model first, then each module against the model,
+then the full chain.
+
+| # | Milestone | Proven by | Status |
+|---|---|---|---|
+| 1 | Python golden model: TX, channel (multipath, CFO, AWGN), float receiver | `validate_awgn.py` matches 16-QAM theory (-3 dB) | Done |
+| 2 | Design choice: frame length without pilot tracking | `frame_len_sweep.py` | Done (3 data symbols) |
+| 3 | Test vectors at every module boundary, 5 cases | `gen_vectors.py`, regenerates byte-identical | Done |
+| 4 | M1 CFO estimate + derotation (CORDIC) | `tb_m1_cfo`: eps within 1e-3, about -71 dB error | Done (C sim, g++) |
+| 5 | M2 CP removal + FFT | `tb_m2_fft`: about -75 dB error | Done (C sim, g++) |
+| 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq`: about -70 dB error | Done (C sim, g++) |
+| 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match | To do |
+| 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: bit errors equal the float model's | Done with a reference M4; final with milestone 7 |
+| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl <module> csim csynth` | To do |
+| 10 | Full IP co-simulation | `run_hls.tcl top cosim` | To do |
+| 11 | M2 optimization: butterfly II | Synthesis report before/after `ARRAY_PARTITION` | To do |
+| 12 | Bit-width sweep: BER loss vs. resources | Sweep script, results table and plot | To do |
+| 13 | README with results, interpretation, reproduction steps | | To do |
+
+## Integration checks at each junction
+
+* **Model to M1.** M1 reads `rx_in.txt`, the same samples the model used.
+* **M1 to M2, M2 to M3, M3 to M4.** Each unit test uses the model's output
+  of the previous stage, so each junction's data format is tested before
+  the stages are connected.
+* **Full chain.** Counts and TLAST are checked as well as values, so a
+  deadlock or a dropped symbol cannot pass on partial output.
+
+## Issues found during development
+
+| Found in | Symptom | Cause | Fix |
+|---|---|---|---|
+| Model v1 (10 data symbols, no pilots) | Hundreds of bit errors at 25 dB | Residual CFO keeps rotating the constellation every symbol | Added pilot tracking; later replaced by short frames (milestone 2) |
+| M1 C sim | `cfo` cases failed (-6.6 dB) after about 200 samples | Accumulated phase passed -0.75 turns, outside the half-turn fold | Reduce phase to [-0.5, 0.5) turns before folding |
+| M3 C sim | `cfo_bypass` failed (-23.8 dB) | One equalized value (9.8) saturated at +8 by design | Testbench clips the reference to the `data_t` range |
+| M4 testbench at DATA_W = 12 | One mismatch near a threshold | Quantization step (0.004) larger than the 1e-3 tolerance | Tolerance scales with `DATA_W` |

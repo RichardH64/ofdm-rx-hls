@@ -1,5 +1,13 @@
 # Initial Plan: Impairment-Aware OFDM Receiver IP
 
+> **Historical document.** This is the initial plan as submitted for
+> grading (November 2026). The delivered design changed: frame timing is
+> known (no frame search), M1 to M4 replace the seven modules below, the FFT
+> is a plain C++ radix-2 instead of the AMD core, and frames are 3 data
+> symbols. See `README.md`, `plans/modules.md` and the decision table in
+> `plans/modules.md` section 5 for what was actually built and why.
+
+
 ## 1. GitHub Repository
 
 Repository: `https://github.com/RichardH64/ofdm-rx-hls` (this file: `plans/initial_plan.md`)
