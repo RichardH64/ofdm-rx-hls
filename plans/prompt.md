@@ -5,6 +5,7 @@
 | v1 | 2026-12-21 | Initial prompt - Run 1 (Milestone 4: M1 CFO + shared infrastructure) |
 | v2 | 2026-12-21 | Added exact C++ signatures and type-name requirements; absolute vector path in run_hls.tcl; verbatim tool reporting; Run 1 report path; no files outside hls/ | 
 | v3 | 2026-12-21 | Vitis HLS 2026.1; fallback to vitis-run if vitis_hls is missing; report exact build command |
+| v4 | 2026-12-21 | Run 2 (M2 FFT); vitis-run with HLS_MODULE / HLS_STEPS is the standard build form; wrapping internal types allowed with a worst-case bound; baseline FFT synthesis before any optimization |
 
 ## 1. Role and goal
 
@@ -26,15 +27,14 @@ You are implementing a streaming, impairment-aware OFDM baseband receiver IP in 
 
 ## 3. Scope of this run
 
-**Current run - Run 1 (Milestone 4):** M1 CFO estimate + derotation (`hls/m1_cfo/`), plus shared infrastructure:
+**Completed:** Run 1 (Milestone 4): M1 CFO, `hls/common/ofdm_types.h`, `hls/common/tb_utils.h`, `hls/run_hls.tcl`. Reuse these; extend them only if Run 2 needs it, and list any change in the report.
 
-- `hls/common/ofdm_types.h` (fixed-point typedefs with `#ifndef DATA_W` / `DATA_I` defaults)
-- `hls/run_hls.tcl` (build script runnable as `vitis_hls -f run_hls.tcl -tclargs <module> [csim] [csynth] [cosim]`)
-- Shared testbench helpers (vector loading, relative error calculation, saturation clipping)
+**Current run - Run 2 (Milestone 5):** M2 CP removal + 64-point radix-2 FFT (`hls/m2_fft/`): `m2_fft.h`, `m2_fft.cpp`, `tb_m2_fft.cpp`, `REPORT.md`.
 
-**Other planned runs (do not build in Run 1):**
+- This run is the **baseline**: implement the FFT as specified (no `ARRAY_PARTITION` or other restructuring of `re` / `im`) and report the II the butterfly loop actually reaches and what limits it. Optimizing it is a separate later run (Milestone 11), so the before/after comparison is recorded.
 
-- **Run 2 (Milestone 5):** M2 CP removal + 64-point radix-2 FFT (`hls/m2_fft/`)
+**Other planned runs (do not build in Run 2):**
+
 - **Run 3 (Milestone 6):** M3 channel estimate + zero-forcing equalizer (`hls/m3_eq/`)
 - **Run 4 (Milestones 7 & 8):** M4 16-QAM demapper + bit packer (`hls/m4_demap/`) and top-level `DATAFLOW` wrapper with AXI4-Stream / AXI4-Lite (`hls/top/ofdm_rx.cpp`) plus full-chain testbench
 
@@ -85,6 +85,7 @@ void ofdm_rx(hls::stream<axis_t>& s_axis, hls::stream<axis_t>& m_axis,
 - Streaming loops target `PIPELINE II=1` (targets per loop in `plans/testbench.md` Section 4). If a loop can't reach `II=1`, don't hide it: report the achieved II and what limits it.
 - No dynamic memory, recursion, `std::complex`, or floating point in synthesized code (floating point is fine in testbenches)
 - **FFT:** Not allowed to use the AMD FFT LogiCORE (`hls_fft.h`); implement the plain C++ radix-2 FFT as specified in `plans/modules.md`.
+- Truncating or wrapping internal types (as in M1's `acc_w_t`, `cordic_w_t`) are allowed when they save timing or area, but only with a worst-case bound in the report showing they cannot overflow.
 
 ## 6. Verification
 
@@ -103,18 +104,16 @@ Known pitfalls to handle (found during model/C-sim development):
 
 ## 7. Build flow
 
-Provide (or extend) `hls/run_hls.tcl`, runnable from `hls/` as:
+`hls/run_hls.tcl` exists from Run 1. `vitis_hls` is not part of 2026.1; build through `vitis-run`, passing the module and steps as environment variables, from `hls/`:
 
 ```
-vitis_hls -f run_hls.tcl -tclargs <module> [csim] [csynth] [cosim]
-
+env HLS_MODULE=<module> HLS_STEPS="csim csynth" vitis-run --mode hls --tcl run_hls.tcl
 ```
 
 - default steps: `csim csynth`
 - `DATA_W` read from the environment if set
 - projects created as `hls/proj_<module>/` (git-ignored)
 - `run_hls.tcl` passes the absolute vector path (`[file normalize <repo>/tests/vectors]`) to both `csim_design -argv` and `cosim_design -argv`.
-- If `vitis_hls` is not installed in 2026.1, use `vitis-run --mode hls --tcl run_hls.tcl` and pass the module and steps the way that tool accepts arguments (check `vitis-run --help`). Report which form you used.
 
 The NYU server uses tcsh. Vitis needs `module load /home/shared/modules/xilinx` first.
 
@@ -122,7 +121,7 @@ The NYU server uses tcsh. Vitis needs `module load /home/shared/modules/xilinx` 
 
 Run every command yourself. Report only numbers copied from actual tool output, and paste the final `TEST PASSED` / `TEST FAILED` line verbatim. If a step can't run, say so. State the exact build command you ran.
 
-When done, write `hls/<module>/REPORT.md` (for Run 1, write `hls/m1_cfo/REPORT.md`, with a section covering the shared files) with:
+When done, write `hls/<module>/REPORT.md` (for Run 2, `hls/m2_fft/REPORT.md`) with:
 
 1. Files created or changed
 2. C sim result: the PASS/FAIL line for each case, and the error numbers

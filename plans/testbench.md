@@ -97,7 +97,14 @@ Python (from `python/`):
     uv run python validate_awgn.py
     uv run python ber_sim.py
 
-HLS (from `hls/`, after `module load /home/shared/modules/xilinx`):
+HLS (Vitis HLS 2026.1, tcsh, from `hls/`, after
+`module load /home/shared/modules/xilinx`). `vitis_hls` is not part of
+2026.1, so the build runs through `vitis-run`; the module and steps are
+passed as environment variables because `vitis-run` takes no script
+arguments:
 
-    vitis_hls -f run_hls.tcl -tclargs m1_cfo csim
-    vitis_hls -f run_hls.tcl -tclargs top csim csynth cosim
+    env HLS_MODULE=m1_cfo HLS_STEPS="csim csynth" vitis-run --mode hls --tcl run_hls.tcl
+    env HLS_MODULE=top HLS_STEPS="csim csynth cosim" vitis-run --mode hls --tcl run_hls.tcl
+
+Steps default to `csim csynth`. Projects go to `hls/proj_<module>/`
+(git-ignored); synthesis reports are copied to `results/hls/`.

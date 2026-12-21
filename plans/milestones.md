@@ -9,12 +9,12 @@ then the full chain.
 | 1 | Python golden model: TX, channel (multipath, CFO, AWGN), float receiver | `validate_awgn.py` matches 16-QAM theory (-3 dB) | Done |
 | 2 | Design choice: frame length without pilot tracking | `frame_len_sweep.py` | Done (3 data symbols) |
 | 3 | Test vectors at every module boundary, 5 cases | `gen_vectors.py`, regenerates byte-identical | Done |
-| 4 | M1 CFO estimate + derotation (CORDIC) | `tb_m1_cfo`: eps within 1e-3, about -71 dB error | Done (C sim, g++) |
-| 5 | M2 CP removal + FFT | `tb_m2_fft`: about -75 dB error | Done (C sim, g++) |
-| 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq`: about -70 dB error | Done (C sim, g++) |
-| 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match | To do |
-| 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: bit errors equal the float model's | Done with a reference M4; final with milestone 7 |
-| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl <module> csim csynth` | To do |
+| 4 | M1 CFO estimate + derotation (CORDIC), shared types, build script | `tb_m1_cfo`: all 5 cases pass, eps within 4.7e-5, -61 to -79 dB; both loops II = 1 at 7.1 ns | Done (Vitis HLS 2026.1 C sim + synthesis) |
+| 5 | M2 CP removal + FFT | `tb_m2_fft` | To do (Run 2) |
+| 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq` | To do (Run 3) |
+| 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match | To do (Run 4) |
+| 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: bit errors match the float model's | To do (Run 4) |
+| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl` per module | In progress (M1 done) |
 | 10 | Full IP co-simulation | `run_hls.tcl top cosim` | To do |
 | 11 | M2 optimization: butterfly II | Synthesis report before/after `ARRAY_PARTITION` | To do |
 | 12 | Bit-width sweep: BER loss vs. resources | Sweep script, results table and plot | To do |
@@ -35,5 +35,8 @@ then the full chain.
 |---|---|---|---|
 | Model v1 (10 data symbols, no pilots) | Hundreds of bit errors at 25 dB | Residual CFO keeps rotating the constellation every symbol | Added pilot tracking; later replaced by short frames (milestone 2) |
 | M1 C sim | `cfo` cases failed (-6.6 dB) after about 200 samples | Accumulated phase passed -0.75 turns, outside the half-turn fold | Reduce phase to [-0.5, 0.5) turns before folding |
+| M1 synthesis (Run 1) | Timing 9.92 ns (budget 7.3 ns), 15,848 LUT | Saturation logic on the loop-carried accumulator add | Truncate-and-wrap internal types with worst-case overflow bounds (7.1 ns, about 8,600 LUT) |
+| M1 review (Run 1) | Vectoring CORDIC input could reach 512 x 1.65, beyond +-32 | P scaled by only 1/8 | Scale by 1/256: worst case 16 x 1.65 = 26.4 |
+| M1 review (Run 1) | Accumulator could wrap for full-scale input (P up to 4096 per component, range +-2048) | `acc_w_t` copied `acc_t`'s width | Widen `acc_w_t` by 2 integer bits (+-8192) |
 | M3 C sim | `cfo_bypass` failed (-23.8 dB) | One equalized value (9.8) saturated at +8 by design | Testbench clips the reference to the `data_t` range |
 | M4 testbench at DATA_W = 12 | One mismatch near a threshold | Quantization step (0.004) larger than the 1e-3 tolerance | Tolerance scales with `DATA_W` |

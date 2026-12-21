@@ -35,7 +35,8 @@ the preamble's first sample. The IP does not search for the frame.
 
 ### Fixed-point types (`hls/common/ofdm_types.h`)
 
-All types round (`AP_RND`) and saturate (`AP_SAT`) unless noted.
+All types round (`AP_RND`) and saturate (`AP_SAT`) unless noted. The
+wrapping exceptions are justified by worst-case bounds in the M1 section.
 `DATA_W` (default 16) and `DATA_I` (default 4) set the datapath width; the
 bit-width sweep rebuilds the design with different `-DDATA_W`.
 
@@ -45,8 +46,10 @@ bit-width sweep rebuilds the design with different `-DDATA_W`.
 | `cplx_t` | 2 x `data_t` = 32 bits | Complex sample `{re, im}` on every internal stream |
 | `fft_t` | `ap_fixed<DATA_W+4, DATA_I+2>` = 20 bits | FFT internal values, headroom for stage growth |
 | `twiddle_t` | `ap_fixed<18, 2>` | FFT twiddle ROM |
-| `acc_t` | `ap_fixed<DATA_W+16, DATA_I+8>` = 32 bits | Schmidl-Cox accumulator P (sum of 32 products) |
-| `cordic_t` | `ap_fixed<DATA_W+8, DATA_I+2>` = 24 bits | CORDIC rotation working values |
+| `acc_t` | `ap_fixed<DATA_W+16, DATA_I+8>` = 32 bits | Defined; M1 uses the wrapping variant `acc_w_t` below |
+| `acc_w_t` | `ap_fixed<DATA_W+18, DATA_I+10>` = 34 bits, **AP_TRN / AP_WRAP**, range +-8192 | M1 Schmidl-Cox accumulator P (sum of 32 products) |
+| `cordic_t` | `ap_fixed<DATA_W+8, DATA_I+2>` = 24 bits, range +-32 | Defined; M1 uses the wrapping variant `cordic_w_t` below |
+| `cordic_w_t` | same width as `cordic_t`, **AP_TRN / AP_WRAP** | M1 CORDIC working values (both CORDICs) |
 | `phase_t` | `ap_fixed<28, 1>`, **AP_WRAP** | Phase in turns (1 turn = 2 pi); wraps like modulo 2 pi |
 | `eps_t` | `ap_fixed<24, 2>` | Estimated CFO in subcarrier spacings, abs < 1 |
 | `mag2_t` | `ap_fixed<2*DATA_W, 2*DATA_I>` | abs(H)^2 in the equalizer |
@@ -119,13 +122,17 @@ y'[n]   = y[80+n] * exp(-j 2 pi eps_hat n / 64)       training + data
 | `eps_hat` (out) | `eps_t` | 1 |
 
 **Sequencing.** Three phases:
-1. `preamble` loop, 80 samples, `PIPELINE II=1`. Samples 16..47 go into a
-   32-entry buffer; samples 48..79 are multiplied by the conjugate of the
-   buffered sample 32 earlier and accumulated into `p_re`, `p_im` (`acc_t`).
-2. `cordic_angle(p_im, p_re)`: vectoring CORDIC, 16 shift-and-add steps
-   (`UNROLL`), returns angle(P) in turns. `eps_hat = 2 x angle`;
+1. `PREAMBLE` loop, 80 samples, `PIPELINE II=1`. Samples 16..47 go into a
+   32-entry buffer (`DEPENDENCE inter false`: each entry is written 32
+   iterations before it is read); samples 48..79 are multiplied by the
+   conjugate of the buffered sample 32 earlier. The product is formed in a
+   wide `term_t` first, so only one add is on the loop-carried path, then
+   accumulated into `p_re`, `p_im` (`acc_w_t`).
+2. P is scaled by 1/256 (`>> 8`), then `cordic_angle(p_im, p_re)`:
+   vectoring CORDIC, 16 shift-and-add steps (`UNROLL`, `INLINE`, runs once
+   between the loops), returns angle(P) in turns. `eps_hat = 2 x angle`;
    phase step per sample = `-angle / 32` turns (a shift by 5).
-3. `derotate` loop, (1 + num_sym) x 80 samples, `PIPELINE II=1`. A
+3. `DEROTATE` loop, (1 + num_sym) x 80 samples, `PIPELINE II=1`. A
    `phase_t` accumulator (NCO) adds the step every sample; each sample is
    rotated by `cordic_rotate` (16 unrolled steps, gain removed by a final
    multiply by 1/1.6468).
@@ -135,10 +142,36 @@ type needs no modulo-2-pi logic. Both CORDICs use only shifts and adds.
 `cordic_rotate` first reduces the phase to [-0.5, 0.5) turns, then folds
 by half a turn into CORDIC's convergence range (about +-0.27 turns).
 
-**Efficiency.** Both loops target II = 1 (one sample per clock). The
-accumulation in phase 1 is a loop-carried add; fixed-point addition
-completes in one cycle, so it does not limit II. The fully unrolled CORDIC
-is a 16-stage add pipeline that adds latency, not II.
+**Wrapping working types, and why they cannot overflow.** The first
+synthesis with the round-and-saturate `acc_t` / `cordic_t` missed timing
+(9.92 ns against a 7.3 ns effective budget) because saturation logic sat on
+the loop-carried add, and used 15,848 LUT. Switching M1's internal types to
+truncate-and-wrap (`acc_w_t`, `cordic_w_t`) gave 7.1 ns and about 8,600 LUT
+with the same C-sim results. (`acc_w_t` was later widened by 2 integer bits
+to cover the worst case below; final numbers are in the measured paragraph.) Wrapping overflow is silent, so each use is
+bounded:
+
+* **Accumulator.** With abs(re), abs(im) < 8, each product
+  abs(conj(a) s) <= 8 x 8 x 2 = 128, so each component of P is at most
+  32 x 128 = 4096. `acc_w_t` has two more integer bits than `acc_t`
+  (range +-8192) for exactly this reason. Measured abs(P) <= 60 on the
+  test vectors.
+* **Vectoring CORDIC.** Its input is P / 256, so at most 16; times the
+  CORDIC gain 1.65 that is 26.4 < 32, the range of `cordic_w_t`.
+  (An earlier `>> 3` scaling allowed 512 x 1.65 and could overflow for
+  full-scale inputs.) Cost: 5 fewer fraction bits; eps_hat error at most
+  4.7e-5, still far inside the 1e-3 criterion.
+* **Rotation CORDIC.** Input magnitude <= 8 x sqrt(2) = 11.3; times 1.65
+  that is 18.7 < 32.
+
+**Efficiency (measured, Vitis HLS 2026.1, Zynq-7020, 10 ns).** Both loops
+reach II = 1 (one sample per clock): `PREAMBLE` depth 5, `DEROTATE` depth 16.
+Latency 275 cycles for num_sym = 1 up to 1,475 for num_sym = 16. Estimated
+clock 7.107 ns. Resources: 6 DSP (4 for the correlation, 2 for the CORDIC
+gain), 8,571 LUT (16%: about 3.5k vectoring CORDIC, 4.7k rotation CORDIC),
+2,974 FF, 0 BRAM. Report: `results/hls/m1_cfo_csynth.rpt`. A cheaper
+rotation (sin/cos table + complex multiply: fewer LUT, more DSP) is a
+possible trade once the full design's totals are known.
 
 **Backpressure.** M1 blocks on `in.read()` and `out.write()`; if M2 is busy
 (during its FFT), M1 stalls once the M1-to-M2 FIFO (depth 80) fills.
