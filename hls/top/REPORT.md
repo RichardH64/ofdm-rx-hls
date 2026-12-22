@@ -139,7 +139,14 @@ Warnings in the log:
 - `HLS 200-1946` (M2 `DEPENDENCE` pragma and loop flattening): also present in M2's standalone run.
   The RTL co-simulation passes with it.
 
-Questions:
-1. Should the next co-simulation add num_sym = 1 and 16? It needs new vectors, which this run may not generate.
-2. Does the PS need back-to-back frames without waiting for `ap_done`? The design and tests assume not.
+Questions and answers:
+1. Should the next co-simulation add num_sym = 1 and 16?
+   **Yes.** num_sym = 1 and 16 will be tested in the next run with new vectors.
+2. Does the PS need back-to-back frames without waiting for `ap_done`?
+   **No**, this is not required. See the limitation below.
 3. Should `results/hls/` get copies of the M4 and top reports?
+   The user copies reports into `results/`.
+
+Limitations:
+- Back-to-back frames without waiting for `ap_done` are not supported as a requirement: the design and
+  tests assume the PS starts a frame only after the previous one is done. Overlapping frames were not tested.
