@@ -12,13 +12,14 @@ then the full chain.
 | 4 | M1 CFO estimate + derotation (CORDIC), shared types, build script | `tb_m1_cfo`: all 5 cases pass, eps within 4.7e-5, -61 to -79 dB; both loops II = 1 at 7.1 ns | Done (Vitis HLS 2026.1 C sim + synthesis) |
 | 5 | M2 CP removal + FFT | `tb_m2_fft`: all 5 cases pass, -71 to -79 dB; all loops II = 1 at 7.2 ns | Done (Vitis HLS 2026.1 C sim + synthesis) |
 | 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq`: all 5 cases pass, -62.6 to -75.4 dB; both loops II = 1 at 7.2 ns | Done (Vitis HLS 2026.1 C sim + synthesis; two divider variants measured) |
-| 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match | To do (Run 4) |
-| 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: bit errors match the float model's | To do (Run 4) |
-| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl` per module | In progress (M1, M2, M3 done) |
-| 10 | Full IP co-simulation | `run_hls.tcl top cosim` | To do |
-| 11 | Optimization variants: M2 register-based (current) vs RAM-bound arrays, overlap load / butterflies / store; M3 shared divider (II > 1) | Synthesis reports for each variant: II, cycles, LUT / FF / DSP / BRAM | To do |
-| 12 | Bit-width sweep: BER loss vs. resources | Sweep script, results table and plot | To do |
-| 13 | README with results, interpretation, reproduction steps | | To do |
+| 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match, no near-threshold flips; II = 1, 257 LUT | Done (Run 4) |
+| 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: word count, TLAST/KEEP/STRB, eps_hat, bit errors equal the float model's on all 5 cases | Done (Run 4) |
+| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl` per module | Done |
+| 10 | Full IP co-simulation | `cosim` on the top level: PASS, 1,523 cycles latency per frame (num_sym = 3) | Done (Run 4) |
+| 10b | Frame lengths num_sym = 1 and 16 | Module and full-chain C sim plus top-level co-simulation on `tests/vectors_ns1`, `tests/vectors_ns16` | Vectors generated; HLS runs not done (time). Prompt v7 is written for it. |
+| 11 | Optimization variants: M2 register-based (current) vs RAM-bound arrays, overlap load / butterflies / store; M3 shared divider (II > 1) | Synthesis reports for each variant | Not done (time); listed as future work in README |
+| 12 | Bit-width sweep: BER loss vs. resources | Sweep script, results table and plot | Not done (time); `DATA_W` is parameterized |
+| 13 | README with results, interpretation, reproduction steps | `README.md` | Done |
 
 ## Integration checks at each junction
 

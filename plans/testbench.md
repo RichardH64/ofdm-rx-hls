@@ -30,6 +30,12 @@ reproducible):
 | `cfo_negative` | -0.41 | 4 taps | no | Negative CFO, large phase accumulation |
 | `cfo_bypass` | +0.23 | 4 taps | yes | Uncorrected CFO, saturation in M3 |
 
+The same five cases are also generated with 1 and 16 data symbols
+(`tests/vectors_ns1/`, `tests/vectors_ns16/`, via `gen_vectors.py
+--num-sym`) for testing the shortest and longest frames. These sets were
+not run through the HLS testbenches before the deadline; all HLS results
+in this repo use `tests/vectors/` (num_sym = 3).
+
 Files per case (`tests/vectors/<case>/`): `rx_in.txt`, `m1_out.txt`,
 `m2_out.txt`, `m3_coef.txt`, `m3_out.txt`, `m4_out.txt`, `tx_bits.txt`,
 `info.txt`.
@@ -77,8 +83,8 @@ Target device: Zynq-7020 (`xc7z020clg400-1`), 100 MHz clock.
 | Clock | 10 ns met | Vitis HLS timing estimate |
 | II of `unpack`, `derotate`, `load`, `store`, `training`, `data`, M4, `pack` loops | 1 | Synthesis report, per loop |
 | II of M2 `butterflies` | 1 (measured 1: HLS partitions `re` / `im` into registers automatically); a RAM-bound variant is compared in milestone 11 | Synthesis report, before/after |
-| Frame throughput | Limited by M2: measured 349 cycles per symbol (M2 latency 711 to 6,036 cycles for num_sym 1 to 16) | Synthesis report; co-simulation latency / interval |
-| Resources | Fits the Zynq-7020 (53,200 LUT, 220 DSP, 280 BRAM_18K) with margin. Measured so far: M1 8,643 LUT, M2 6,219, M3 5,576 (38% of LUT for M1 to M3) | Synthesis report |
+| Frame throughput | Limited by M2: 356 cycles per symbol in the full IP, about 22.5 MS/s at 100 MHz; co-simulation 1,523 cycles latency, 1,534 interval for num_sym = 3 | Synthesis report; co-simulation |
+| Resources | Fits the Zynq-7020 with margin. Measured full IP: 22,359 LUT (42%), 17,696 FF (16%), 20 DSP (9%), 8 BRAM_18K (2%) | Synthesis report |
 
 ## 5. Evaluation
 
@@ -86,8 +92,8 @@ Target device: Zynq-7020 (`xc7z020clg400-1`), 100 MHz clock.
 |---|---|---|
 | Float BER vs. SNR, CFO correction on / off | `python/ber_sim.py` | `results/ber_float.png` |
 | BER vs. symbol position (frame length choice) | `python/frame_len_sweep.py` | `results/frame_len_sweep.png` |
-| Fixed-point bit-width sweep: BER loss vs. DSP / LUT for DATA_W = 10, 12, 14, 16 | `hls/run_hls.tcl` with `DATA_W`, plus a BER script | `results/` (to do) |
-| Synthesis and co-simulation results per module | `hls/run_hls.tcl` | `results/` (to do) |
+| Fixed-point bit-width sweep: BER loss vs. DSP / LUT for DATA_W = 10, 12, 14, 16 | `hls/run_hls.tcl` with `DATA_W` | Not run (time); `DATA_W` is parameterized for it |
+| Synthesis and co-simulation results per module | `hls/run_hls.tcl` | `results/hls/` |
 
 ## 6. How to run
 

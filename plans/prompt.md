@@ -8,6 +8,7 @@
 | v4 | 2026-12-21 | Run 2 (M2 FFT); vitis-run with HLS_MODULE / HLS_STEPS is the standard build form; wrapping internal types allowed with a worst-case bound; baseline FFT synthesis before any optimization |
 | v5 | 2026-12-21 | Run 3 (M3 equalizer); LOOP_TRIPCOUNT on num_sym-dependent loops; report divider cost |
 | v6 | 2026-12-21 | Run 4 (M4 demapper, top level, full chain incl. co-simulation); ap_fixed division pitfall; build-command note |
+| v7 | 2026-12-21 | Run 5: frame lengths num_sym = 1 and 16 (new vector sets), VEC_DIR in run_hls.tcl |
 
 ## 1. Role and goal
 
@@ -30,20 +31,23 @@ You are implementing a streaming, impairment-aware OFDM baseband receiver IP in 
 ## 3. Scope of this run
 
 **Completed:**
-- Run 1 (Milestone 4): M1 CFO, `hls/common/ofdm_types.h`, `hls/common/tb_utils.h`, `hls/run_hls.tcl`.
-- Run 2 (Milestone 5): M2 CP removal + FFT (`hls/m2_fft/`).
-- Run 3 (Milestone 6): M3 channel estimate + ZF equalizer (`hls/m3_eq/`), reciprocal + 2 multiplies.
+- Runs 1 to 3 (Milestones 4 to 6): M1, M2, M3 and the shared files.
+- Run 4 (Milestones 7, 8, 10): M4, top level `ofdm_rx`, full-chain testbench; C sim and co-simulation pass on `tests/vectors/` (num_sym = 3).
 
-Reuse all of these unchanged. If the top level needs a change in M1, M2 or M3 (for example an interface pragma that conflicts with DATAFLOW), make the smallest change, rerun that module's csim, and list it in the report.
+Do not change any module or testbench source in this run. If a test fails, report it with the failing lines and your diagnosis; do not fix it.
 
-**Current run - Run 4 (Milestones 7 and 8), the last module run:**
+**Current run - Run 5 (Milestone 10b): frame lengths num_sym = 1 and 16.**
 
-1. **M4** 16-QAM demapper + bit packer (`hls/m4_demap/`): `m4_demap.h`, `m4_demap.cpp`, `tb_m4_demap.cpp`. Input to the testbench is the Python `m3_out`; reference is `m4_out`. Run its csim and csynth on its own first.
-2. **Top level** (`hls/top/`): `ofdm_rx.h`, `ofdm_rx.cpp` with `unpack`, M1 to M4 and `pack` in one `DATAFLOW` region, the `hls::stream` FIFOs and depths of `plans/modules.md` section 4, and the AXI4-Stream / AXI4-Lite interfaces of section 2.
-3. **Full-chain testbench** `tb_ofdm_rx.cpp`: packs `rx_in.txt` into AXI4-Stream beats (format in `plans/modules.md` section 2), runs the IP, and checks, per case: output word count = num_sym x 8, TLAST only on the last beat, eps_hat within 1e-3 of `info.txt`, and bit errors against `tx_bits.txt` <= the float model's `bit_errors` + max(2, 0.5% of the bits).
-4. Run the top level through **csim, csynth and cosim**. Co-simulation is the first RTL check of the whole chain; report its result and the measured latency and interval per case from the co-simulation report.
+The user has generated two new vector sets with the same five cases and file format as `tests/vectors/`:
+- `tests/vectors_ns1/` (num_sym = 1)
+- `tests/vectors_ns16/` (num_sym = 16)
 
-Report in `hls/top/REPORT.md` (and a short `hls/m4_demap/REPORT.md` for M4 alone). In the top-level report, add a table of total resources of the full IP against the Zynq-7020 (LUT, FF, DSP, BRAM_18K) and say which module limits throughput, with numbers.
+Tasks:
+1. In `hls/run_hls.tcl` only: read an optional environment variable `VEC_DIR` (a path relative to the repo root, default `tests/vectors`) and pass its absolute path to `csim_design -argv` and `cosim_design -argv`. No other change to the script.
+2. For each new vector set, run csim for `m1_cfo`, `m2_fft`, `m3_eq`, `m4_demap` and `top`, and csim + csynth + cosim for `top` (co-simulation needs the synthesized RTL, and each run resets the project). Then rerun `top` csim on `tests/vectors` to confirm nothing changed.
+3. From co-simulation, report latency and interval per case for num_sym = 1 and 16, next to the num_sym = 3 numbers from Run 4 (1,523 / 1,534), and compare them with the synthesis trip-count estimates.
+
+Write the results to `hls/top/REPORT_run5.md`.
 
 **Do not touch:**
 
@@ -119,7 +123,7 @@ Known pitfalls to handle (found during model/C-sim development):
 env HLS_MODULE=<module> HLS_STEPS="csim csynth" vitis-run --mode hls --tcl run_hls.tcl
 ```
 
-(Verified from tcsh by the user. If `env ...` prints nothing in your shell, `export HLS_MODULE=... HLS_STEPS=...; vitis-run ...` is equivalent.) For Run 4: `HLS_MODULE=m4_demap`, then `HLS_MODULE=top HLS_STEPS="csim csynth cosim"`.
+(Verified from tcsh by the user. If `env ...` prints nothing in your shell, `export HLS_MODULE=... HLS_STEPS=...; vitis-run ...` is equivalent.) For Run 5, add `VEC_DIR`, e.g. `env VEC_DIR=tests/vectors_ns16 HLS_MODULE=top HLS_STEPS="csim csynth cosim" vitis-run --mode hls --tcl run_hls.tcl`. Note that each run resets `proj_<module>/`, so copy any numbers you need from one run's report before the next run of the same module.
 
 - default steps: `csim csynth`
 - `DATA_W` read from the environment if set
@@ -132,7 +136,7 @@ The NYU server uses tcsh. Vitis needs `module load /home/shared/modules/xilinx` 
 
 Run every command yourself. Report only numbers copied from actual tool output, and paste the final `TEST PASSED` / `TEST FAILED` line verbatim. If a step can't run, say so. State the exact build command you ran.
 
-When done, write `hls/<module>/REPORT.md` (for Run 4, `hls/top/REPORT.md` and `hls/m4_demap/REPORT.md`) with:
+When done, write the report (for Run 5, `hls/top/REPORT_run5.md`) with:
 
 1. Files created or changed
 2. C sim result: the PASS/FAIL line for each case, and the error numbers

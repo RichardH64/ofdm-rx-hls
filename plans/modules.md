@@ -345,6 +345,50 @@ written after every 8th value. Comparators only, no multipliers.
 **Function.** Wraps `word_t` values into AXI4-Stream beats, TLAST on the
 last of `num_sym x 8`. `PIPELINE II=1`.
 
+## 3b. Full IP: measured (Vitis HLS 2026.1, Zynq-7020, 10 ns)
+
+C simulation and RTL co-simulation (Verilog, XSIM) both pass on all five
+cases; bit errors equal the float model's exactly (0, 13, 10, 1, 401).
+Estimated clock 7.268 ns (Fmax 137.6 MHz, slack 0.03 ns at the HLS
+estimate; Vivado place-and-route was not run). Reports:
+`results/hls/ofdm_rx_csynth.rpt`, `results/hls/ofdm_rx_cosim.rpt`.
+
+| Resource | Full IP | Zynq-7020 | Used |
+|---|---|---|---|
+| LUT | 22,359 | 53,200 | 42% |
+| FF | 17,696 | 106,400 | 16% |
+| DSP | 20 | 220 | 9% |
+| BRAM_18K | 8 | 280 | 2% |
+
+| Process | LUT | FF | DSP | BRAM_18K |
+|---|---|---|---|---|
+| unpack | 250 | 71 | 0 | 0 |
+| M1 CFO | 8,658 | 3,043 | 6 | 0 |
+| M2 FFT | 6,249 | 3,747 | 4 | 0 |
+| M3 EQ | 5,614 | 9,135 | 10 | 2 |
+| M4 demap | 311 | 144 | 0 | 0 |
+| pack | 298 | 178 | 0 | 0 |
+| AXI4-Lite + control | 183 | 114 | 0 | 0 |
+| FIFOs | 762 | 1,262 | 0 | 6 |
+
+**Latency.** Co-simulation, num_sym = 3: 1,523 cycles per frame, next frame
+starts after 1,534. Synthesis worst case (num_sym = 16): latency 6,078,
+interval 6,054.
+
+**Throughput limit: M2.** Steady-state cycles per 80-sample symbol: unpack
+and M1 80, M2 356, M3 and M4 64, pack 8. M2 needs 4.45 cycles per input
+sample, so the IP sustains about 22.5 MS/s at 100 MHz, about 50 Mbit/s of
+decoded data for back-to-back frames. For a num_sym = 3 frame, 1,424 of the
+1,534-cycle interval are M2's. M1 stalls whenever `s_cfo` is full.
+
+**Limitations.**
+* One frame at a time: the PS waits for `ap_done` before starting the next
+  frame (no `ap_ctrl_chain` / auto-restart). HLS warns (200-1450) that M1
+  writing both a stream and `eps_hat` could limit throughput if frames
+  were overlapped.
+* `num_sym` outside 1 to 16 is not checked in hardware.
+* TLAST on `s_axis` is ignored; frame length comes from `num_sym`.
+
 ## 4. Inter-module FIFOs
 
 | FIFO | From to | Element | Depth | Why this depth |
@@ -354,6 +398,10 @@ last of `num_sym x 8`. `PIPELINE II=1`.
 | `s_fft` | M2 to M3 | `cplx_t` | 64 | One symbol of slack |
 | `s_eq` | M3 to M4 | `cplx_t` | 64 | One symbol of slack |
 | `s_bits` | M4 to pack | `word_t` | 8 | One symbol of words |
+
+HLS also adds an `entry_proc` process and one-element FIFOs that pass
+`num_sym` and `cfo_bypass` to each process. `s_cfo`, `s_fft` and `s_eq` are
+mapped to BRAM (2 BRAM_18K each).
 
 Every stage consumes in order and holds at most one symbol of state, so the
 chain cannot deadlock: each FIFO only ever waits on the stage after it.
