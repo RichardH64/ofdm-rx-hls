@@ -11,12 +11,12 @@ then the full chain.
 | 3 | Test vectors at every module boundary, 5 cases | `gen_vectors.py`, regenerates byte-identical | Done |
 | 4 | M1 CFO estimate + derotation (CORDIC), shared types, build script | `tb_m1_cfo`: all 5 cases pass, eps within 4.7e-5, -61 to -79 dB; both loops II = 1 at 7.1 ns | Done (Vitis HLS 2026.1 C sim + synthesis) |
 | 5 | M2 CP removal + FFT | `tb_m2_fft`: all 5 cases pass, -71 to -79 dB; all loops II = 1 at 7.2 ns | Done (Vitis HLS 2026.1 C sim + synthesis) |
-| 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq` | To do (Run 3) |
+| 6 | M3 channel estimate + ZF equalizer | `tb_m3_eq`: all 5 cases pass, -62.6 to -75.4 dB; both loops II = 1 at 7.2 ns | Done (Vitis HLS 2026.1 C sim + synthesis; two divider variants measured) |
 | 7 | M4 demapper + bit packer | `tb_m4_demap`: all nibbles match | To do (Run 4) |
 | 8 | Top level: DATAFLOW, AXI4-Stream, AXI4-Lite | `tb_ofdm_rx`: bit errors match the float model's | To do (Run 4) |
-| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl` per module | In progress (M1, M2 done) |
+| 9 | All modules in Vitis HLS: C sim + synthesis | `run_hls.tcl` per module | In progress (M1, M2, M3 done) |
 | 10 | Full IP co-simulation | `run_hls.tcl top cosim` | To do |
-| 11 | M2 optimization: register-based (current) vs RAM-bound arrays; overlap load / butterflies / store | Synthesis reports for each variant: II, cycles per symbol, LUT / FF / BRAM | To do |
+| 11 | Optimization variants: M2 register-based (current) vs RAM-bound arrays, overlap load / butterflies / store; M3 shared divider (II > 1) | Synthesis reports for each variant: II, cycles, LUT / FF / DSP / BRAM | To do |
 | 12 | Bit-width sweep: BER loss vs. resources | Sweep script, results table and plot | To do |
 | 13 | README with results, interpretation, reproduction steps | | To do |
 
@@ -42,3 +42,5 @@ then the full chain.
 | M4 testbench at DATA_W = 12 | One mismatch near a threshold | Quantization step (0.004) larger than the 1e-3 tolerance | Tolerance scales with `DATA_W` |
 | M2 synthesis (Run 2) | Butterfly loop reached II = 1, not the expected 2, at 6,219 LUT | Vitis HLS partitioned `re` / `im` into registers automatically | Documented; the RAM-bound variant is measured in milestone 11 |
 | M2 synthesis (Run 2) | Total latency reported as `?` | `SYMBOLS` trip count depends on `num_sym` | `LOOP_TRIPCOUNT min=2 max=17` (report only, no hardware change) |
+| M3 synthesis (Run 3) | Two dividers were 77% of M3's LUT for a loop that runs 64 times per frame | Each W component divided separately | One reciprocal + 2 multiplies: divider LUT -38%, module LUT -1,549, +4 DSP |
+| M3 Variant 2 (Run 3) | `1 / abs(H)^2` in `ap_fixed` gives an integer result | The `ap_fixed` quotient keeps only the numerator's fraction bits | Integer division on raw bits with explicit scaling, `round(2^(F+24) / raw(abs(H)^2))` |

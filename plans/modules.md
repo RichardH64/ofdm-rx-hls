@@ -54,6 +54,7 @@ bit-width sweep rebuilds the design with different `-DDATA_W`.
 | `eps_t` | `ap_fixed<24, 2>` | Estimated CFO in subcarrier spacings, abs < 1 |
 | `mag2_t` | `ap_fixed<2*DATA_W, 2*DATA_I>` | abs(H)^2 in the equalizer |
 | `coef_t` | `ap_fixed<DATA_W+8, 10>` | Equalizer coefficient W, up to +-512 for faded subcarriers |
+| `inv_t` | `ap_ufixed<2*DATA_W-DATA_I+14, DATA_W-DATA_I+10>` = 42 bits (22 integer, 20 fraction: F = DATA_W+4) | Reciprocal 1/abs(H)^2 in M3 (unsigned: never negative) |
 | `word_t` | `ap_uint<32>` | Packed demapper output |
 
 ## 2. PS to IP interfaces
@@ -262,14 +263,54 @@ Each data symbol:
 | out | `cplx_t` | num_sym x 64 |
 
 **Sequencing.** `training` loop (64, `PIPELINE II=1`) fills the coefficient
-arrays `w_re[64]`, `w_im[64]` (`coef_t`), then the `data` loop (num_sym x 64,
-`PIPELINE II=1`) equalizes. The training sign pattern is a 64-entry ROM
-(`TRAIN_NEG`, generated from the Python model).
+arrays `w_re[64]`, `w_im[64]` (`coef_t`, 2 BRAM_18K), then the `symbols` x
+`data` loop (num_sym x 64, `PIPELINE II=1`, reported as `symbols_data`)
+equalizes. The training sign pattern is a 64-entry ROM (`TRAIN_NEG`,
+generated from the Python model). If abs(H)^2 is exactly zero (no signal
+at all), W is set to 0.
 
-**Efficiency.** The divider is outside the per-symbol path: it runs 64 times
-per frame, so its area matters more than its latency. The data loop needs
-4 multiplies per subcarrier (DSP blocks). A zero `abs(H)^2` (no signal at
-all) is guarded to avoid a divide by zero.
+**One reciprocal, two multiplies.** Per subcarrier the training loop
+computes `inv = 1 / abs(H)^2` with a single divider, then
+`W_re = H_re * inv`, `W_im = -H_im * inv`. The divider is written as an
+unsigned integer division on the raw bits,
+`raw(inv) = round(2^(F+24) / raw(abs(H)^2))`, because the `ap_fixed` `/`
+operator returns a quotient with only the numerator's fraction bits: with
+a numerator of exactly 1 the result would be an integer.
+
+**Why `inv_t` is 42 bits.**
+* *Fraction bits (20).* The error of `inv` is at most 2^-21, so the error
+  of `W = H * inv` is at most abs(H) x 2^-21 <= 11.3 x 2^-21 = 2^-17.5:
+  about 0.09 of `coef_t`'s LSB (2^-14). The reciprocal adds far less error
+  than the final rounding into `coef_t`.
+* *Integer bits (22).* For the smallest nonzero abs(H) (one `data_t` LSB,
+  2^-12), `W` must still reach `coef_t`'s limit of 512 and saturate. That
+  needs `inv >= 512 / 2^-12 = 2^21`, so 22 integer bits. With fewer,
+  `inv` would clamp early and `W` on a deeply faded subcarrier would come
+  out too small instead of saturating (with 18 bits: 64 instead of 4096).
+  Larger quotients are clamped to the maximum before the multiply, which
+  still saturates `W`.
+
+**Efficiency (measured, Vitis HLS 2026.1, Zynq-7020, 10 ns).** Both loops
+reach II = 1. `training`: 121 cycles (iteration depth 57); `symbols_data`:
+69 to 1,029 cycles. Module latency 195 to 1,155 cycles for num_sym 1 to 16.
+Estimated clock 7.168 ns. Resources: 10 DSP, 5,576 LUT (10%), 9,102 FF (8%),
+2 BRAM_18K. Report: `results/hls/m3_eq_csynth.rpt`.
+
+**Divider variants (both measured):**
+
+| | Variant 1: two dividers (`H_re / abs(H)^2`, `H_im / abs(H)^2`) | Variant 2: one reciprocal + 2 multiplies (in the code) |
+|---|---|---|
+| Divider LUT / FF | 5,475 / 7,169 | 3,382 / 4,426 (-38%) |
+| Module DSP / LUT / FF | 6 / 7,125 / 10,681 | 10 / 5,576 / 9,102 |
+| Module latency | 188 to 1,148 cycles | 195 to 1,155 cycles |
+| C sim error (5 cases) | -62.4 to -71.6 dB | -62.6 to -75.4 dB |
+
+Variant 2 saves 1,549 LUT and 1,579 FF for 4 DSP and 7 cycles, with the same
+or better accuracy. The saving is less than half because the single divider
+is wider (45-bit numerator) to keep the reciprocal's range and precision.
+The divider is still about 61% of M3's LUT even though it runs only 64
+times per frame: II = 1 is not needed on `training`, so sharing one divider
+across several cycles (II > 1) is a candidate for milestone 11.
 
 **Saturation.** On a deeply faded subcarrier, W is large; `coef_t` holds up
 to +-512 and `data_t` outputs saturate at +-8. Saturated values still slice
@@ -327,3 +368,4 @@ chain cannot deadlock: each FIFO only ever waits on the stage after it.
 | CORDIC for angle and rotation | `hls::atan2`, `hls::sincos` | Shift-and-add only, no multipliers or lookup tables; phase in turns wraps for free. |
 | Streaming dataflow with FIFOs | Shared-memory design where the PS writes a frame to DDR and modules exchange buffers | OFDM processing is sequential; streaming avoids DDR traffic and lets all stages overlap. |
 | W computed once per frame | Divide in every data symbol | Takes the divider out of the per-symbol path. |
+| One reciprocal + 2 multiplies for W | Two dividers (measured as Variant 1) | 38% less divider area for 4 DSP, same accuracy. |

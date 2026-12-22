@@ -78,7 +78,7 @@ Target device: Zynq-7020 (`xc7z020clg400-1`), 100 MHz clock.
 | II of `unpack`, `derotate`, `load`, `store`, `training`, `data`, M4, `pack` loops | 1 | Synthesis report, per loop |
 | II of M2 `butterflies` | 1 (measured 1: HLS partitions `re` / `im` into registers automatically); a RAM-bound variant is compared in milestone 11 | Synthesis report, before/after |
 | Frame throughput | Limited by M2: measured 349 cycles per symbol (M2 latency 711 to 6,036 cycles for num_sym 1 to 16) | Synthesis report; co-simulation latency / interval |
-| Resources | Fits the Zynq-7020 (53,200 LUT, 220 DSP, 140 BRAM) with margin | Synthesis report |
+| Resources | Fits the Zynq-7020 (53,200 LUT, 220 DSP, 280 BRAM_18K) with margin. Measured so far: M1 8,643 LUT, M2 6,219, M3 5,576 (38% of LUT for M1 to M3) | Synthesis report |
 
 ## 5. Evaluation
 
